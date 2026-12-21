@@ -1,0 +1,12 @@
+# local environment and caches
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+
+# session data: raw EMG recordings, calibrations and grasp logs stay on this machine
+grip_data/
+grip_data_sim/
+
+# local helper tied to the private capstone repo
+switch_mode.sh

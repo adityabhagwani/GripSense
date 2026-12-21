@@ -62,8 +62,8 @@ An example grasp record:
 ## Hardware
 
 - ESP32-S3 (Seeed XIAO) sampling the MyoWare 2.0 **RAW** output, decimated to 2 kHz on the board.
-- The board streams framed binary over USB: `A5 5A | type | length | payload | CRC-16`, with EMG frames of
-  32 samples and a status frame once a second. `frames.py` documents the format and ignores other frame types.
+- The board streams framed binary over USB: `A5 5A | type | length | payload | CRC-16`, with EMG frames
+  and a status frame once a second. `frames.py` documents the format and ignores other frame types.
 - Electrodes: the two sensor snaps on the flexor bulge about a third of the way from elbow to wrist, along the
   forearm; the reference on bone (the back of the elbow or the wrist).
 - Run the laptop on battery while the electrodes are on.

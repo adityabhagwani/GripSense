@@ -1,113 +1,100 @@
-# GripSense: is there grip in the forearm EMG?
+# GripSense
 
-One MyoWare 2.0 on the forearm flexors → **nothing / loose / tight**, live, plus one JSON record per grasp.
-Uses the capstone board as-is, in **capture mode** (raw EMG at 2 kHz over USB). No IMU, no new firmware.
+Live grip sensing from one forearm EMG channel: **nothing / loose / tight**, plus one structured record per grasp.
+
+A MyoWare 2.0 sits on the forearm's finger flexors and streams raw EMG at 2 kHz from an ESP32-S3. The
+laptop turns that into a grip level calibrated to the wearer and logs every grasp, with nothing worn on the hand.
+
+![GripSense live view (simulated data)](screenshot_sim.png)
+
+## How it works
+
+Squeezing recruits more motor units in the forearm flexors and fires them faster. Surface EMG picks this up as
+noise-like activity in the 20–450 Hz band, and its loudness rises with grip effort. GripSense tracks that loudness.
 
 ```
-raw EMG (2 kHz) → band-pass 20–450 Hz + 60 Hz notch → RMS over 150 ms (envelope)
-  → % of your tight grip (rest = 0 %, tight = 100 %) → none / loose / tight → grasp record
+raw EMG, 2 kHz
+  → band-pass 20–450 Hz + 60 Hz notch    keep the muscle signal, drop motion drift and mains hum
+  → RMS over 150 ms, 50 frames/s         the envelope: how loud the muscle is
+  → % of your tight grip                 0 % = rest, 100 % = your calibrated tight grip
+  → nothing / loose / tight              thresholds halfway between calibrated levels, with
+                                         hysteresis and a 150 ms debounce
+  → one record per grasp                 start, duration, hold %, peak %, loose or tight
 ```
 
-![sim run](screenshot_sim.png)
+**Calibration** takes about 30 seconds. Three rounds (hold nothing, hold an object loosely, grip it tightly),
+each a 5 s countdown on a red screen and then a 5 s hold on a green screen. The median envelope of each hold
+sets that level.
 
-## Morning checklist (in order; each step has a "done when")
+## Quick start
 
-**1. Laptop check, no board.**
 ```bash
-cd gripsense
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m pytest -q                       # 10 pass (+1 real-data test if the capstone repo sits next to this folder)
-python grip_demo.py --sim                 # press c; when the screen turns GREEN press z / x / v to match the instruction
+python -m pytest -q
+
+python grip_demo.py --sim          # no hardware: press c to calibrate, then z / x / v = nothing / loose / tight
+python grip_demo.py                # live from the board (port auto-detected, or --port /dev/cu.usbmodemXXXX)
+python grip_demo.py --replay grip_data/recordings/session_XXXX.bin   # replay a saved live session
+python grip_demo.py --headless     # console only
 ```
-Done when: the window shows NOTHING / LOOSE / TIGHT as you press z / x / v, and grasps print in the terminal.
-(Sim runs save to `grip_data_sim/`, so a fake calibration never gets used with the real board.)
 
-**2. Flash capture mode** (skip if the board already has it: the team's `tools/record.py` uses the same mode).
-Arduino IDE: open `embedded/firmware/fatigue_sensor/fatigue_sensor.ino`, set `#define CAPTURE_MODE 1`, board
-**XIAO_ESP32S3**, **PSRAM = OPI PSRAM**, upload. Or:
-```bash
-arduino-cli compile --upload -p /dev/cu.usbmodemXXXX --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi \
-  --build-property "compiler.cpp.extra_flags=-DCAPTURE_MODE=1" firmware/fatigue_sensor
-```
-(Run that from the `embedded` repo. RAW is read on GPIO 1 = XIAO A0. On the old dev kit with RAW on GPIO 4, use `extra_flags=-DCAPTURE_MODE=1 -DEMG_PIN=4`.)
+Keys in the window: **c** calibrate, **q** quit.
 
-**3. Electrodes on the forearm** (fresh gel electrodes).
-- Palm up, make a fist, press on the inner forearm: the bulge that hardens about **a third of the way from
-  elbow to wrist** is the finger flexors.
-- MyoWare's two board snaps go **on that bulge, in a line along the forearm**: middle snap on the thickest
-  part, end snap toward the wrist.
-- **Reference** electrode (the cable): a **bony spot away from the muscle**: the back of the elbow, or the
-  bony knob on the back of the wrist (pinky side).
-- Tape the cable so it can't tug. **Laptop on battery, charger unplugged.**
+Each run writes to `grip_data/` (simulator runs to `grip_data_sim/`):
 
-**4. Signal check (not calibrated yet).**
-```bash
-python grip_demo.py            # auto-finds the port; or --port /dev/cu.usbmodemXXXX
-```
-Relax, then squeeze, a few times. Done when: the top trace is flat at rest and fizzes on a squeeze, and the
-envelope rises **at least ~5×** from rest. If not, see Debugging.
-
-**5. Calibrate** with the object you'll demo (a bottle works well). Press **c**. Three rounds, each one:
-**RED screen + 5 s countdown** = get into position → **GREEN screen + 5 s countdown** = hold steady.
-Rounds: hold nothing → hold loosely (just enough not to drop it) → grip tightly (firm, like opening a jar; not your max).
-At the end a green READY card shows for 3 s (any calibration warnings print in the terminal).
-Keep your wrist neutral and still. Done when: the terminal shows no WARNING line. It's saved to
-`grip_data/calibration.json` and reused next launch (press **c** any time to redo).
-
-**6. Try it.** Hold loosely, set down, grip tightly, set down. (The object name saved in each record comes
-from `--objects`; the first one is used, e.g. `--objects bottle`.) Done when: each grasp prints a line and the window agrees.
-Records: `grip_data/grasps.jsonl`.
-
-**7. Make the backups.** Every live run is saved raw to `grip_data/recordings/session_*.bin`. After one
-clean run, note its filename; if the board misbehaves in the meeting:
-```bash
-python grip_demo.py --replay grip_data/recordings/session_XXXX.bin
-```
-(Same plots and records, replayed with the saved calibration. Say it's a recording.) Also screen-record
-one 60 s run.
-
-## The demo script (~2 min)
-
-1. Hold nothing: **NOTHING**, flat line. (*"Muscle at rest: just electrical noise."*)
-2. Hold the bottle loosely: **LOOSE** (orange band). (*"The fizz from the finger flexors gets louder."*)
-3. Squeeze it: **TIGHT** (blue band). (*"Louder still: more motor units, firing faster."*)
-4. Set it down; point at the terminal: one record per grasp, with duration, hold %, peak %, loose/tight.
-   (*"Every grasp becomes a labeled data point, without anything on the hand."*)
-5. Wave your arm without gripping: it should stay mostly NOTHING. (*"It's grip, not arm motion. Wrist
-   bending does overlap, though: separating that needs more channels."*)
-
-## What it does and doesn't show (say this before he does)
-
-- It's a **force proxy**, in % of *your* calibrated tight grip, not newtons. No ground truth yet (next step:
-  squeeze a load cell, or one of Lute's pads, while wearing it).
-- **Per person and per session**: EMG depends on placement, skin and fatigue, so it's calibrated each time.
-- **Fatigue drifts it**: a tiring muscle needs more effort for the same force, so % creeps up over many reps.
-  (That's exactly what the capstone measures.)
-- A human hand isn't a two-finger gripper: this gives **force labels and grasp timing**, not robot actions.
-
-## Debugging
-
-| You see | Likely cause → fix |
+| File | Contents |
 |---|---|
-| "No EMG frames yet" | Board not in capture mode, or wrong port → reflash (step 2); `ls /dev/cu.usbmodem*` then `--port` |
-| "No EMG data for 2 s" | USB unplugged / board reset → replug; the app reconnects only on restart |
-| Rest envelope high (above ~3 mV) or the top trace looks like a smooth wave | Charger plugged in (hum), poor contact, or reference on muscle → unplug charger, fresh electrodes, reference on bone |
-| Squeezing barely changes anything | Electrodes off the flexors → move ~2 cm along the bulge; check the reference snap |
-| "weak signal: tight is only N× rest" | Same as above; or the tight grip was too gentle |
-| "loose is too close to rest / tight" | Make loose and tight clearly different, then **c** to recalibrate |
-| Flickers between LOOSE and TIGHT | Grip sits on the line → recalibrate with a more distinct loose vs tight; hold steadier |
-| Arm movement makes fake grasps | Cable tugging → tape it; keep the wrist neutral |
-| `clipped` count rising | The ADC is saturating → check the MyoWare is on 3.3 V; don't squeeze at max |
-| Window won't open / backend error | Run `--headless` (console only, calibrates at start) |
+| `calibration.json` | rest, loose and tight envelope levels (mV), reused until you recalibrate |
+| `grasps.jsonl` | one line per grasp |
+| `recordings/session_*.bin` | the raw stream of every live session, for exact replay |
 
-If you're stuck, paste me the terminal output plus the health line at the bottom of the window.
+An example grasp record:
+
+```json
+{"ts": "2026-12-21T09:41:12", "session": "20261221-093621", "user": "adi", "object": "bottle",
+ "start_s": 23.24, "end_s": 26.32, "duration_s": 3.08, "hold_pct": 31.0, "peak_pct": 38.6,
+ "grip": "loose", "tight_share": 0.0,
+ "cal": {"rest_mv": 0.98, "loose_mv": 7.752, "tight_mv": 22.673},
+ "quality": {"missing_samples": 0, "clipped": 0}}
+```
+
+## Hardware
+
+- ESP32-S3 (Seeed XIAO) sampling the MyoWare 2.0 **RAW** output, decimated to 2 kHz on the board.
+- The board streams framed binary over USB: `A5 5A | type | length | payload | CRC-16`, with EMG frames of
+  32 samples and a status frame once a second. `frames.py` documents the format and ignores other frame types.
+- Electrodes: the two sensor snaps on the flexor bulge about a third of the way from elbow to wrist, along the
+  forearm; the reference on bone (the back of the elbow or the wrist).
+- Run the laptop on battery while the electrodes are on.
+
+## Limitations
+
+- **A force proxy, not force.** The output is % of the wearer's calibrated tight grip, not newtons. There is no
+  load-cell ground truth yet.
+- **Calibrated per person and per session.** Electrode placement, skin contact and fatigue all change the levels.
+- **Fatigue drifts it upward.** A tiring muscle needs more activity for the same force.
+- **One channel.** Wrist flexion also uses forearm flexors; telling it apart from grip needs more channels.
+- **A hand is not a gripper.** The data gives grip-force labels and grasp timing, not robot actions.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| "No EMG frames yet" | Wrong port, or the board isn't streaming the capture format |
+| High or wavy envelope at rest | Charger plugged in (mains hum), poor electrode contact, or reference on muscle |
+| Squeezing barely changes anything | Electrodes off the flexor bulge: move them about 2 cm |
+| Flickers between LOOSE and TIGHT | Loose and tight were too close during calibration: recalibrate with a clearer difference |
+| Arm movement triggers grasps | Cable tugging the electrodes: tape it down |
+| `clipped` count rising | The ADC is saturating |
+
+Calibration warnings (weak signal, levels too close) print in the terminal.
 
 ## Files
 
-| File | What |
+| File | Purpose |
 |---|---|
-| `grip_core.py` | The signal-to-meaning chain: filter, envelope, calibration, state + grasps (pure, tested) |
-| `grip_demo.py` | Sources (board / replay / sim), calibration wizard, live window, records |
-| `frames.py` | Reads the capture-mode stream (from the team repo's `tools/capture_format.py`; EMG + status only) |
-| `test_grip.py` | Parser, envelope, calibration, tracker, engine, and the team's real recording (`A_squeeze`) |
+| `grip_core.py` | The signal chain: filter, envelope, calibration, grip state and grasp records (no I/O) |
+| `grip_demo.py` | Data sources (board, replay, simulator), calibration screens, live window, record logging |
+| `frames.py` | Parser for the board's capture stream |
+| `test_grip.py` | Tests for the parser, envelope, calibration, tracker and end-to-end engine |
